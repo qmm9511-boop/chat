@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>دردشتنا</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,Tahoma,sans-serif;background:#eef2f1;color:#111}
+.screen{display:flex;flex-direction:column;height:100vh;height:100dvh;max-width:600px;margin:auto}
+[hidden]{display:none!important}
+header{background:#0f766e;color:#fff;padding:12px;display:flex;justify-content:space-between;align-items:center}
+form#login{margin:auto;display:flex;flex-direction:column;gap:10px;width:85%}
+input{font-size:16px;padding:12px;border:1px solid #bbb;border-radius:10px;min-width:0}
+button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#0f766e;color:#fff;cursor:pointer}
+#list{flex:1;overflow-y:auto;padding:10px;display:flex;flex-direction:column;gap:6px}
+.msg{background:#fff;border-radius:12px;padding:8px 10px;max-width:82%;align-self:flex-end;white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.me{align-self:flex-start;background:#d1fae5}
+.msg img{max-width:100%;border-radius:8px;display:block}
+.msg audio{width:230px;max-width:100%}
+.meta{font-size:11px;color:#666;margin-top:3px}
+#send{display:flex;gap:6px;padding:8px;background:#fff}
+#text{flex:1}
+#rec.on{background:#dc2626}
+#err{color:#b91c1c;text-align:center;margin:0;padding:4px}
+</style>
+</head>
+<body>
+<div class="screen">
+<p id="err" role="alert"></p>
+<form id="login">
+  <h2>تسجيل الدخول</h2>
+  <input id="email" type="email" placeholder="الإيميل" required>
+  <input id="pass" type="password" placeholder="كلمة السر" required>
+  <button>دخول</button>
+</form>
+<header id="top" hidden><b>دردشتنا</b><button id="out" type="button">خروج</button></header>
+<div id="list" hidden></div>
+<form id="send" hidden>
+  <button type="button" id="pic" aria-label="صورة">📷</button>
+  <button type="button" id="rec" aria-label="بصمة صوتية">🎤</button>
+  <input id="text" placeholder="اكتب رسالة" autocomplete="off" maxlength="4000">
+  <button>إرسال</button>
+  <input id="file" type="file" accept="image/*" hidden>
+</form>
+</div>
+
+<script type="module">
+// ===== الصق إعدادات Firebase مالتك هنا =====
+const firebaseConfig = {
+  apiKey: "AIzaSyBg64YrKflS_NeZf0cwi_anJTfOdosD1n4",
+  authDomain: "mohmd-ef1a6.firebaseapp.com",
+  databaseURL: "https://mohmd-ef1a6-default-rtdb.firebaseio.com",
+  projectId: "mohmd-ef1a6",
+  appId: "1:923092256682:web:909d4b88454846170e0dd3"
+};
+// ===========================================
+
+const $ = id => document.getElementById(id);
+const fail = m => $('err').textContent = m;
+
+if (firebaseConfig.apiKey.startsWith('PASTE')) {
+  fail('التطبيق بعده ما مربوط: الصق إعدادات Firebase داخل الملف.');
+  $('login').querySelector('button').disabled = true;
+  $('login').onsubmit = e => e.preventDefault();
+} else start();
+
+async function start() {
+  const V = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  const [A, U, D] = await Promise.all(['app','auth','database'].map(n => import(V + 'firebase-' + n + '.js')));
+  const app = A.initializeApp(firebaseConfig);
+  const auth = U.getAuth(app), db = D.getDatabase(app);
+  let me, name, stop;
+
+  $('login').onsubmit = e => {
+    e.preventDefault(); fail('');
+    U.signInWithEmailAndPassword(auth, $('email').value, $('pass').value)
+      .catch(() => fail('الإيميل أو كلمة السر غلط'));
+  };
+  $('out').onclick = () => U.signOut(auth);
+
+  const show = inside => {
+    $('login').hidden = inside;
+    for (const id of ['top','list','send']) $(id).hidden = !inside;
+  };
+
+  U.onAuthStateChanged(auth, async user => {
+    if (stop) { stop(); stop = null; }
+    $('list').replaceChildren();
+    me = user;
+    if (!user) return show(false);
+    try {
+      name = (await D.get(D.ref(db, 'members/' + user.uid))).val();
+    } catch { name = null; }
+    if (!name) { fail('هذا الحساب مو مضاف للدردشة'); return U.signOut(auth); }
+    show(true);
+    const q = D.query(D.ref(db, 'messages'), D.limitToLast(60));
+    stop = D.onChildAdded(q, s => draw(s.val()), () => fail('ما كدرت أقرأ الرسائل'));
+  });
+
+  function draw(m) {
+    const box = document.createElement('div');
+    box.className = 'msg' + (m.uid === me.uid ? ' me' : '');
+    let el;
+    if (m.type === 'image' && m.body.startsWith('data:image/')) {
+      el = document.createElement('img'); el.src = m.body; el.alt = 'صورة';
+      el.onload = down;
+    } else if (m.type === 'audio' && m.body.startsWith('data:audio/')) {
+      el = document.createElement('audio'); el.controls = true; el.src = m.body;
+    } else {
+      el = document.createElement('div'); el.textContent = m.body;
+    }
+    const meta = document.createElement('div');
+    meta.className = 'meta';
+    meta.textContent = m.name + ' · ' + new Date(m.time).toLocaleTimeString('ar-IQ', {hour:'2-digit', minute:'2-digit'});
+    box.append(el, meta);
+    $('list').append(box);
+    down();
+  }
+  function down() { $('list').scrollTop = $('list').scrollHeight; }
+
+  async function post(type, body) {
+    if (body.length > 900000) { fail('الملف كبير هواية'); return false; }
+    try {
+      await D.push(D.ref(db, 'messages'), {uid: me.uid, name, type, body, time: D.serverTimestamp()});
+      fail(''); return true;
+    } catch { fail('ما انرسلت، جرّب مرة ثانية'); return false; }
+  }
+
+  $('send').onsubmit = e => {
+    e.preventDefault();
+    const t = $('text').value.trim();
+    if (!t) return;
+    $('text').value = '';
+    post('text', t).then(ok => { if (!ok) $('text').value = t; });
+  };
+
+  $('pic').onclick = () => $('file').click();
+  $('file').onchange = async () => {
+    const f = $('file').files[0];
+    $('file').value = '';
+    if (!f) return;
+    try {
+      const img = await createImageBitmap(f);
+      const k = Math.min(1, 1000 / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = img.width * k; c.height = img.height * k;
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      post('image', c.toDataURL('image/jpeg', 0.7));
+    } catch { fail('ما كدرت أقرأ الصورة'); }
+  };
+
+  let recorder, timer;
+  $('rec').onclick = async () => {
+    if (recorder?.state === 'recording') return recorder.stop();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      const parts = [];
+      recorder = new MediaRecorder(stream, {audioBitsPerSecond: 32000});
+      recorder.ondataavailable = e => parts.push(e.data);
+      recorder.onstop = () => {
+        clearTimeout(timer);
+        stream.getTracks().forEach(t => t.stop());
+        $('rec').classList.remove('on'); $('rec').textContent = '🎤';
+        const r = new FileReader();
+        r.onload = () => post('audio', r.result);
+        r.readAsDataURL(new Blob(parts, {type: recorder.mimeType}));
+      };
+      recorder.start();
+      $('rec').classList.add('on'); $('rec').textContent = '⏹';
+      timer = setTimeout(() => recorder.state === 'recording' && recorder.stop(), 60000);
+    } catch { fail('لازم تسمح باستخدام المايكروفون'); }
+  };
+}
+</script>
+</body>
+</html>
