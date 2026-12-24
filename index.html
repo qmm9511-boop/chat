@@ -23,6 +23,13 @@ button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#
 #text{flex:1}
 #rec.on{background:#dc2626}
 #err{color:#b91c1c;text-align:center;margin:0;padding:4px}
+.av{width:28px;height:28px;border-radius:50%;object-fit:cover;vertical-align:middle;margin-inline-end:4px}
+.q{border-inline-start:3px solid #0f766e;background:#0001;padding:3px 6px;font-size:12px;border-radius:6px;margin-bottom:4px}
+.re{background:none;color:#0f766e;padding:0 8px;font-size:14px}
+#who span{cursor:pointer;margin-inline-end:8px}
+#profile{position:fixed;inset:0;background:#eef2f1;overflow:auto;padding:20px;display:flex;flex-direction:column;gap:10px;max-width:600px;margin:auto}
+#photo{width:120px;height:120px;border-radius:50%;object-fit:cover;align-self:center;background:#ccc;flex:none}
+#replybar{padding:6px 10px;background:#fff;font-size:13px}
 </style>
 </head>
 <body>
@@ -34,8 +41,9 @@ button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#
   <input id="pass" type="password" placeholder="كلمة السر" required>
   <button>دخول</button>
 </form>
-<header id="top" hidden><b>دردشتنا</b><button id="out" type="button">خروج</button></header>
+<header id="top" hidden><div><b>دردشتنا</b><div id="who" style="font-size:12px"></div></div><div><button id="rename" type="button">👤 حسابي</button> <button id="out" type="button">خروج</button></div></header>
 <div id="list" hidden></div>
+<div id="replybar" hidden><span id="replytext"></span> <button type="button" id="cancel" class="re">✖</button></div>
 <form id="send" hidden>
   <button type="button" id="pic" aria-label="صورة">📷</button>
   <button type="button" id="rec" aria-label="بصمة صوتية">🎤</button>
@@ -43,6 +51,22 @@ button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#
   <button>إرسال</button>
   <input id="file" type="file" accept="image/*" hidden>
 </form>
+</div>
+
+<div id="profile" hidden>
+  <img id="photo" alt="الصورة الشخصية">
+  <input id="photofile" type="file" accept="image/*" hidden>
+  <button type="button" id="pickphoto">تغيير الصورة</button>
+  <input id="pname" maxlength="30" placeholder="الاسم">
+  <input id="bio" maxlength="150" placeholder="نبذة عنك">
+  <button type="button" id="save">حفظ</button>
+  <div id="pw" style="display:contents">
+    <input id="oldpw" type="password" placeholder="كلمة السر الحالية">
+    <input id="newpw" type="password" placeholder="كلمة السر الجديدة (6 أحرف على الأقل)">
+    <button type="button" id="changepw">تغيير كلمة السر</button>
+  </div>
+  <p id="pmsg" role="status"></p>
+  <button type="button" id="close">رجوع</button>
 </div>
 
 <script type="module">
@@ -70,14 +94,113 @@ async function start() {
   const [A, U, D] = await Promise.all(['app','auth','database'].map(n => import(V + 'firebase-' + n + '.js')));
   const app = A.initializeApp(firebaseConfig);
   const auth = U.getAuth(app), db = D.getDatabase(app);
-  let me, name, stop;
+  let me, name, stops = [], names = {}, status = {}, lastKey = '', typingTimer, typing = false;
+  const mine = () => D.ref(db, 'status/' + me.uid);
+  const patch = v => me && D.update(mine(), v).catch(() => {});
+  const setTyping = v => {
+    clearTimeout(typingTimer);
+    if (v) typingTimer = setTimeout(() => setTyping(false), 3000);
+    if (v !== typing) { typing = v; patch({typing: v}); }
+  };
+  const markRead = () => { if (document.visibilityState === 'visible' && lastKey) patch({read: lastKey}); };
+  const goOnline = async () => {
+    await D.onDisconnect(mine()).update({online: false, typing: false, lastSeen: D.serverTimestamp()});
+    patch({online: document.visibilityState === 'visible'});
+  };
+  document.addEventListener('visibilitychange', () => {
+    if (!me) return;
+    const on = document.visibilityState === 'visible';
+    patch(on ? {online: true} : {online: false, typing: false, lastSeen: D.serverTimestamp()});
+    typing = false; markRead();
+  });
 
+  let profiles = {}, reply = '', newPhoto = '';
+  const blank = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><rect width="2" height="2" fill="#9ca3af"/></svg>');
+  const pic = id => profiles[id]?.photo?.startsWith('data:image/') ? profiles[id].photo : blank;
+  const setReply = t => {
+    reply = t.slice(0, 120);
+    $('replytext').textContent = '↩︎ ' + reply;
+    $('replybar').hidden = !reply;
+  };
+  $('cancel').onclick = () => setReply('');
+
+  function openProfile(id) {
+    const own = id === me.uid;
+    newPhoto = '';
+    $('photo').src = pic(id);
+    $('pname').value = names[id] || '';
+    $('bio').value = profiles[id]?.bio || '';
+    $('pname').readOnly = $('bio').readOnly = !own;
+    for (const x of ['pickphoto','save']) $(x).hidden = !own;
+    $('pw').style.display = own ? 'contents' : 'none';
+    $('oldpw').value = $('newpw').value = $('pmsg').textContent = '';
+    $('profile').hidden = false;
+  }
+  $('rename').onclick = () => openProfile(me.uid);
+  $('close').onclick = () => $('profile').hidden = true;
+  $('pickphoto').onclick = () => $('photofile').click();
+  $('photofile').onchange = async () => {
+    const f = $('photofile').files[0];
+    $('photofile').value = '';
+    if (!f) return;
+    try {
+      const img = await createImageBitmap(f), side = Math.min(img.width, img.height);
+      const c = document.createElement('canvas');
+      c.width = c.height = 200;
+      c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 200, 200);
+      $('photo').src = newPhoto = c.toDataURL('image/jpeg', 0.7);
+    } catch { $('pmsg').textContent = 'ما كدرت أقرأ الصورة'; }
+  };
+  $('save').onclick = async () => {
+    const n = $('pname').value.trim();
+    if (!n) return $('pmsg').textContent = 'اكتب الاسم';
+    try {
+      await D.set(D.ref(db, 'members/' + me.uid), n);
+      await D.update(D.ref(db, 'profiles/' + me.uid), {bio: $('bio').value.trim(), ...(newPhoto && {photo: newPhoto})});
+      $('pmsg').textContent = 'انحفظ ✓';
+    } catch { $('pmsg').textContent = 'ما انحفظ'; }
+  };
+  $('changepw').onclick = async () => {
+    try {
+      await U.reauthenticateWithCredential(me, U.EmailAuthProvider.credential(me.email, $('oldpw').value));
+      await U.updatePassword(me, $('newpw').value);
+      $('oldpw').value = $('newpw').value = '';
+      $('pmsg').textContent = 'تغيرت كلمة السر ✓';
+    } catch { $('pmsg').textContent = 'ما تغيرت. تأكد من الحالية، والجديدة 6 أحرف على الأقل'; }
+  };
+
+  function paint() {
+    $('who').replaceChildren(...Object.keys(names).filter(id => id !== me?.uid).map(id => {
+      const st = status[id] || {};
+      let t = st.online ? 'متصل' : 'غير متصل';
+      if (!st.online && st.lastSeen) t += ' (آخر ظهور ' + new Date(st.lastSeen).toLocaleString('ar-IQ', {day:'numeric', month:'numeric', hour:'2-digit', minute:'2-digit'}) + ')';
+      if (st.online && st.typing) t = 'جاري الكتابة…';
+      const el = document.createElement('span'), im = document.createElement('img');
+      im.className = 'av'; im.src = pic(id); im.alt = '';
+      el.append(im, names[id] + ': ' + t);
+      el.onclick = () => openProfile(id);
+      return el;
+    }));
+    for (const b of $('list').children) {
+      b.querySelector('.av').src = pic(b.dataset.uid);
+      b.querySelector('.n').textContent = names[b.dataset.uid] || b.dataset.name;
+      const seen = Object.entries(status).some(([id, s]) => id !== b.dataset.uid && names[id] && s.read >= b.dataset.key);
+      b.querySelector('.r').textContent = b.dataset.uid === me.uid ? (seen ? ' ✓✓ تمت القراءة' : ' ✓') : '';
+    }
+  }
+
+  $('text').oninput = () => setTyping(!!$('text').value);
   $('login').onsubmit = e => {
     e.preventDefault(); fail('');
     U.signInWithEmailAndPassword(auth, $('email').value, $('pass').value)
       .catch(() => fail('الإيميل أو كلمة السر غلط'));
   };
-  $('out').onclick = () => U.signOut(auth);
+  $('out').onclick = async () => {
+    typing = false;
+    await patch({online: false, typing: false, lastSeen: D.serverTimestamp()});
+    await D.onDisconnect(mine()).cancel();
+    U.signOut(auth);
+  };
 
   const show = inside => {
     $('login').hidden = inside;
@@ -85,7 +208,7 @@ async function start() {
   };
 
   U.onAuthStateChanged(auth, async user => {
-    if (stop) { stop(); stop = null; }
+    stops.forEach(f => f()); stops = []; names = {}; status = {}; profiles = {}; setReply(''); $('profile').hidden = true; lastKey = ''; typing = false;
     $('list').replaceChildren();
     me = user;
     if (!user) return show(false);
@@ -95,12 +218,19 @@ async function start() {
     if (!name) { fail('هذا الحساب مو مضاف للدردشة'); return U.signOut(auth); }
     show(true);
     const q = D.query(D.ref(db, 'messages'), D.limitToLast(60));
-    stop = D.onChildAdded(q, s => draw(s.val()), () => fail('ما كدرت أقرأ الرسائل'));
+    stops = [
+      D.onValue(D.ref(db, 'members'), s => { names = s.val() || {}; name = names[user.uid] || name; paint(); }),
+      D.onValue(D.ref(db, 'profiles'), s => { profiles = s.val() || {}; paint(); }),
+      D.onValue(D.ref(db, 'status'), s => { status = s.val() || {}; paint(); }),
+      D.onValue(D.ref(db, '.info/connected'), s => { if (s.val()) goOnline(); }),
+      D.onChildAdded(q, s => { draw(s.val(), s.key); lastKey = s.key; paint(); markRead(); }, () => fail('ما كدرت أقرأ الرسائل'))
+    ];
   });
 
-  function draw(m) {
+  function draw(m, key) {
     const box = document.createElement('div');
     box.className = 'msg' + (m.uid === me.uid ? ' me' : '');
+    Object.assign(box.dataset, {uid: m.uid, name: m.name, key});
     let el;
     if (m.type === 'image' && m.body.startsWith('data:image/')) {
       el = document.createElement('img'); el.src = m.body; el.alt = 'صورة';
@@ -112,7 +242,21 @@ async function start() {
     }
     const meta = document.createElement('div');
     meta.className = 'meta';
-    meta.textContent = m.name + ' · ' + new Date(m.time).toLocaleTimeString('ar-IQ', {hour:'2-digit', minute:'2-digit'});
+    const n = document.createElement('span'), r = document.createElement('span');
+    n.className = 'n'; r.className = 'r'; n.textContent = m.name;
+    const av = document.createElement('img'), re = document.createElement('button');
+    av.className = 'av'; av.src = pic(m.uid); av.alt = '';
+    re.type = 'button'; re.className = 're'; re.textContent = '↩︎ رد';
+    re.onclick = () => {
+      setReply((names[m.uid] || m.name) + ': ' + (m.type === 'text' ? m.body : m.type === 'image' ? '📷 صورة' : '🎤 بصمة'));
+      $('text').focus();
+    };
+    meta.append(re, av, n, ' · ' + new Date(m.time).toLocaleTimeString('ar-IQ', {hour:'2-digit', minute:'2-digit'}), r);
+    if (m.reply) {
+      const q = document.createElement('div');
+      q.className = 'q'; q.textContent = m.reply;
+      box.append(q);
+    }
     box.append(el, meta);
     $('list').append(box);
     down();
@@ -121,10 +265,12 @@ async function start() {
 
   async function post(type, body) {
     if (body.length > 900000) { fail('الملف كبير هواية'); return false; }
+    const quoted = reply;
+    setReply('');
     try {
-      await D.push(D.ref(db, 'messages'), {uid: me.uid, name, type, body, time: D.serverTimestamp()});
+      await D.push(D.ref(db, 'messages'), {uid: me.uid, name, type, body, time: D.serverTimestamp(), ...(quoted && {reply: quoted})});
       fail(''); return true;
-    } catch { fail('ما انرسلت، جرّب مرة ثانية'); return false; }
+    } catch { setReply(quoted); fail('ما انرسلت، جرّب مرة ثانية'); return false; }
   }
 
   $('send').onsubmit = e => {
@@ -132,6 +278,7 @@ async function start() {
     const t = $('text').value.trim();
     if (!t) return;
     $('text').value = '';
+    setTyping(false);
     post('text', t).then(ok => { if (!ok) $('text').value = t; });
   };
 
