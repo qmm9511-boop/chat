@@ -41,7 +41,7 @@ button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#
   <input id="pass" type="password" placeholder="كلمة السر" required>
   <button>دخول</button>
 </form>
-<header id="top" hidden><div><b>دردشتنا</b><div id="who" style="font-size:12px"></div></div><div><button id="rename" type="button">👤 حسابي</button> <button id="out" type="button">خروج</button></div></header>
+<header id="top" hidden><div><b>دردشتنا</b><div id="who" style="font-size:12px"></div></div><div><button id="bell" type="button">🔔</button> <button id="rename" type="button">👤 حسابي</button> <button id="out" type="button">خروج</button></div></header>
 <div id="list" hidden></div>
 <div id="replybar" hidden><span id="replytext"></span> <button type="button" id="cancel" class="re">✖</button></div>
 <form id="send" hidden>
@@ -70,6 +70,7 @@ button{font-size:16px;padding:10px 14px;border:0;border-radius:10px;background:#
 </div>
 
 <script type="module">
+  const sdk = 'https://www.gstatic.com/firebasejs/10.12.2/';
 // ===== الصق إعدادات Firebase مالتك هنا =====
 const firebaseConfig = {
   apiKey: "AIzaSyBg64YrKflS_NeZf0cwi_anJTfOdosD1n4",
@@ -169,6 +170,25 @@ async function start() {
     } catch { $('pmsg').textContent = 'ما تغيرت. تأكد من الحالية، والجديدة 6 أحرف على الأقل'; }
   };
 
+  const PUSH = 'https://chat-push.mbas68066.workers.dev';
+  async function enablePush(ask) {
+    try {
+      if (ask) await Notification.requestPermission();
+      if (Notification.permission !== 'granted') { if (ask) fail('الإشعارات مو مسموحة، فعّلها من إعدادات المتصفح'); return; }
+      const M = await import(new URL('firebase-messaging.js', sdk).href);
+      const reg = await navigator.serviceWorker.register('firebase-messaging-sw.js');
+      await navigator.serviceWorker.ready;
+      const token = await M.getToken(M.getMessaging(app), {serviceWorkerRegistration: reg,
+        vapidKey: 'BAnXWovHdJZhbZh1fX21jd86g28R97RGoSyfmTHSwc1C787I7Alc7vAVJEHlZ5TjOznTH2r_7UUWmN1x_--4jcA'});
+      await D.set(D.ref(db, 'pushTokens/' + me.uid), token);
+      if (ask) fail('تفعلت الإشعارات ✓');
+    } catch { if (ask) fail('ما تفعلت الإشعارات'); }
+  }
+  async function notify(text) {
+    try { await fetch(PUSH, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify({idToken: await me.getIdToken(), text})}); } catch {}
+  }
+  $('bell').onclick = () => enablePush(true);
+
   function paint() {
     $('who').replaceChildren(...Object.keys(names).filter(id => id !== me?.uid).map(id => {
       const st = status[id] || {};
@@ -199,6 +219,7 @@ async function start() {
     typing = false;
     await patch({online: false, typing: false, lastSeen: D.serverTimestamp()});
     await D.onDisconnect(mine()).cancel();
+    await D.remove(D.ref(db, 'pushTokens/' + me.uid)).catch(() => {});
     U.signOut(auth);
   };
 
@@ -218,6 +239,7 @@ async function start() {
     if (!name) { fail('هذا الحساب مو مضاف للدردشة'); return U.signOut(auth); }
     show(true);
     const q = D.query(D.ref(db, 'messages'), D.limitToLast(60));
+    enablePush(false);
     stops = [
       D.onValue(D.ref(db, 'members'), s => { names = s.val() || {}; name = names[user.uid] || name; paint(); }),
       D.onValue(D.ref(db, 'profiles'), s => { profiles = s.val() || {}; paint(); }),
@@ -269,6 +291,7 @@ async function start() {
     setReply('');
     try {
       await D.push(D.ref(db, 'messages'), {uid: me.uid, name, type, body, time: D.serverTimestamp(), ...(quoted && {reply: quoted})});
+      notify(type === 'text' ? body : type === 'image' ? '📷 صورة' : '🎤 بصمة');
       fail(''); return true;
     } catch { setReply(quoted); fail('ما انرسلت، جرّب مرة ثانية'); return false; }
   }
